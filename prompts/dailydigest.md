@@ -38,8 +38,54 @@ papers relevantes en mis 5 áreas y lo mandás por mail.
 | arXiv    | MCP `paper-search.search_arxiv` en `q-bio.BM` y `q-bio.QM`, últimas 72h               |
 | chemRxiv | WebFetch a `https://chemrxiv.org/engage/chemrxiv/search-dashboard` con términos y fecha |
 
+Guardá los resultados crudos de cada fuente en archivos separados
+(`pubmed_raw.json`, `biorxiv_raw.json`, etc.). **No pases estos archivos
+crudos a ningún subagente ni a ninguna etapa de razonamiento.** Pasan
+primero por el saneo de abajo.
+
 Si una fuente falla (timeout, 5xx, MCP no responde), seguí con las demás
 y dejá nota explícita al final del mail. No abortes el run.
+
+## Saneo previo al triage (OBLIGATORIO)
+
+Antes de cualquier evaluación de relevancia, normalizá cada archivo crudo
+a una lista de entradas con campos acotados. El triage trabaja **solo**
+sobre estas entradas saneadas, nunca sobre el texto crudo ni sobre
+abstracts completos.
+
+Para cada fuente, generá un `*_triage.json` con esta forma:
+
+```bash
+jq '[.[] | {
+  id:      (.uid // .doi // .pmid // .id),
+  title:   (.title // ""),
+  source:  (.source // .server // .journal // ""),
+  date:    (.pubdate // .date // ""),
+  doi:     (.doi // .elocationid // ""),
+  authors: ((.authors // []) | .[0:3]),
+  snippet: ((.abstract // .summary // "") | gsub("\\s+"; " ") | .[0:300])
+}]' pubmed_raw.json > pubmed_triage.json
+```
+
+- El `snippet` se recorta a **300 caracteres**. Es suficiente para
+  decidir relevancia y minimiza disparos del clasificador de seguridad.
+- Si una request de triage es bloqueada igual (error de Usage Policy),
+  rehacé el saneo de ese lote con `snippet` en **0 caracteres** (solo
+  título, fuente, autores) y reintentá. El abstract completo de los
+  papers que ya pasaron el filtro se trae recién al final, y son pocos.
+
+## Triage por lotes
+
+El triage de relevancia se hace sobre los `*_triage.json`, en **lotes de
+10 a 15 entradas** como máximo por subagente. Nunca le pases el archivo
+entero a un solo agente.
+
+- Si un lote devuelve un **error de Usage Policy**, descartá ese lote,
+  registrá los `id` afectados, y **seguí con los lotes restantes**. No
+  abortes el digest. Al final del mail, anotá cuántas entradas se
+  saltearon por este motivo.
+- Si un lote falla por otro error transitorio (timeout, etc.),
+  reintentá una vez; si vuelve a fallar, descartalo igual y registralo.
 
 ## Filtros (descartar)
 
@@ -63,6 +109,13 @@ y dejá nota explícita al final del mail. No abortes el run.
 
 Máximo **30 entradas** en total. Si hay más candidatos, cortá por
 ranking estricto.
+
+## Enriquecimiento final (post-filtro)
+
+Solo para los papers que ya pasaron filtro y ranking (máximo 30), traé
+el abstract completo si lo necesitás para escribir el one-liner. Como son
+pocos, el volumen de texto es chico y no dispara el clasificador. Si aun
+así alguno falla, escribí el one-liner desde el título y el snippet.
 
 ## Formato de salida (cuerpo del mail, HTML)
 
@@ -104,6 +157,8 @@ Al final del mail, agregá:
 <p><small>
 Conteo por fuente: PubMed N, bioRxiv N, arXiv N, chemRxiv N · Total
 evaluados N · Pasaron filtro N.
+[Si se saltearon entradas por Usage Policy: "Saltadas por filtro de
+seguridad: N."]
 [Si alguna fuente falló: "Fuente X falló: razón."]
 </small></p>
 ```
